@@ -1,3 +1,4 @@
+import os
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -7,10 +8,13 @@ import httpx
 import time
 import datetime
 import asyncio
-import os
 
-DB_URL = "sqlite:////tmp/linkpulse.db" if os.environ.get("VERCEL") else "sqlite:///./linkpulse.db"
-engine = create_engine(DB_URL, connect_args={"check_same_thread": False})
+DB_URL = os.environ.get("DATABASE_URL", "sqlite:///./linkpulse.db")
+if DB_URL.startswith("postgres://"):
+    DB_URL = DB_URL.replace("postgres://", "postgresql://", 1)
+
+connect_args = {"check_same_thread": False} if DB_URL.startswith("sqlite") else {}
+engine = create_engine(DB_URL, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
 
