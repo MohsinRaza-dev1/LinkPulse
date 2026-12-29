@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
-import { Activity, RefreshCw, Trash2, Plus, Radio, Gauge } from "lucide-react";
+import { Activity, RefreshCw, Trash2, Plus, Radio, Gauge, AlertCircle } from "lucide-react";
 
 function getSpeedMeta(ms, isUp) {
   if (!isUp) {
@@ -37,41 +37,32 @@ function LiveEcgCanvas({ site }) {
   const latestMsRef = useRef(site.response_time_ms);
   const isUpRef = useRef(site.is_up);
   const historyRef = useRef(site.history || []);
-  const lastHistoryLenRef = useRef(0);
 
   useEffect(() => {
     latestMsRef.current = site.response_time_ms;
     isUpRef.current = site.is_up;
     historyRef.current = site.history || [];
 
-    // Enqueue a real spike whenever new ping data arrives for THIS specific site
     const hist = site.history || [];
     const latestEntry = hist[hist.length - 1];
     const ms = latestEntry ? latestEntry.ms : site.response_time_ms;
     const up = latestEntry ? latestEntry.is_up : site.is_up;
 
-    // Scale spike amplitude and width based on actual response speed
     const spikeHeight = up
-      ? Math.min(Math.max(14 + (ms / 18), 16), 44)
+      ? Math.min(Math.max(14 + ms / 18, 16), 44)
       : 40;
 
     if (up) {
       if (ms < 200) {
-        // Sharp, tight QRS complex for fast responses
         pulseQueueRef.current.push(0, 3, -5, spikeHeight, -spikeHeight * 0.4, 0, 5, 2, 0);
       } else if (ms <= 500) {
-        // Medium width wave for moderate latency
         pulseQueueRef.current.push(0, 2, 4, -6, spikeHeight * 0.85, spikeHeight, -spikeHeight * 0.35, 0, 4, 7, 4, 1, 0);
       } else {
-        // Wide, sluggish wave for slow responses
         pulseQueueRef.current.push(0, 2, 4, 5, -5, spikeHeight * 0.6, spikeHeight * 0.9, spikeHeight, -spikeHeight * 0.3, 0, 3, 6, 8, 6, 3, 1, 0);
       }
     } else {
-      // Erratic flatline/fibrillation spike when site is down
       pulseQueueRef.current.push(0, -14, 22, -26, 18, -10, 4, 0);
     }
-
-    lastHistoryLenRef.current = hist.length;
   }, [site.response_time_ms, site.is_up, site.history]);
 
   useEffect(() => {
@@ -83,7 +74,6 @@ function LiveEcgCanvas({ site }) {
     const totalPoints = 220;
     const points = new Array(totalPoints).fill(0);
 
-    // Pre-seed initial waveform from this site's actual history so each graph looks distinct on load
     const initialHistory = historyRef.current;
     initialHistory.forEach((entry, idx) => {
       const pos = Math.min(totalPoints - 15, (idx + 1) * Math.floor(totalPoints / (initialHistory.length + 1)));
@@ -102,8 +92,6 @@ function LiveEcgCanvas({ site }) {
       tick++;
       const currentMs = latestMsRef.current || 150;
       const currentUp = isUpRef.current;
-
-      // Scroll speed adapts slightly to site responsiveness
       const frameStep = currentMs < 200 ? 2 : 3;
 
       if (tick % frameStep === 0) {
@@ -111,7 +99,6 @@ function LiveEcgCanvas({ site }) {
         if (pulseQueueRef.current.length > 0) {
           points.push(pulseQueueRef.current.shift());
         } else {
-          // Subtle live micro-jitter scaled by the site's actual latency
           const jitterScale = currentUp ? Math.min(Math.max(currentMs / 250, 0.6), 3.2) : 12;
           const baseline = (Math.random() - 0.5) * jitterScale;
           points.push(baseline);
@@ -131,7 +118,6 @@ function LiveEcgCanvas({ site }) {
 
       ctx.clearRect(0, 0, w, h);
 
-      // Hairline background grid
       ctx.strokeStyle = "#1e293b";
       ctx.lineWidth = 0.5;
       for (let x = 0; x < w; x += 30) {
@@ -147,7 +133,6 @@ function LiveEcgCanvas({ site }) {
         ctx.stroke();
       }
 
-      // Razor-thin glowing ECG waveform
       ctx.beginPath();
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.25;
@@ -165,7 +150,6 @@ function LiveEcgCanvas({ site }) {
       });
       ctx.stroke();
 
-      // Pinpoint glowing tip dot
       const lastX = (totalPoints - 1) * stepX;
       const lastY = midY - points[points.length - 1];
       ctx.beginPath();
@@ -219,15 +203,26 @@ export default function LinkPulse() {
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(false);
   const [liveMode, setLiveMode] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
 
-  const API = `${process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"}/api/monitors`;
+  const getApiUrl = () => {
+    if (typeof window !== "undefined") {
+      const host = window.location.hostname;
+      if (host === "localhost" || host === "127.0.0.1") {
+        return "http://127.0.0";
+      }
+    }
+    return "/api/monitors";
+  };
 
   const loadMonitors = async () => {
     try {
-      const res = await fetch(API);
-      if (res.ok) setMonitors(await res.json());
+      const res = await fetch(getApiUrl());
+      if (!res.ok) throw new Error(`API error (${res.status})`);
+      setMonitors(await res.json());
+      setErrorMsg("");
     } catch {
-      console.log("Waiting for backend...");
+      setErrorMsg("Unable to connect to monitoring API. Check DATABASE_URL in Vercel settings.");
     }
   };
 
@@ -238,14 +233,14 @@ export default function LinkPulse() {
   useEffect(() => {
     if (!liveMode || monitors.length === 0) return;
     let active = true;
+    const apiBase = getApiUrl();
 
     const streamPings = async () => {
       while (active) {
-        // Ping each site independently and update its own state as soon as it responds
         await Promise.all(
           monitors.map(async (m) => {
             try {
-              const res = await fetch(`${API}/${m.id}/check`, { method: "POST" });
+              const res = await fetch(`${apiBase}/${m.id}/check`, { method: "POST" });
               if (res.ok && active) {
                 const updatedSite = await res.json();
                 setMonitors((prev) =>
@@ -258,7 +253,7 @@ export default function LinkPulse() {
           })
         );
         if (!active) break;
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 2500));
       }
     };
 
@@ -270,39 +265,50 @@ export default function LinkPulse() {
 
   const handleAdd = async (e) => {
     e.preventDefault();
-    if (!name || !url) return;
+    if (!name.trim() || !url.trim()) return;
     setLoading(true);
+    setErrorMsg("");
     try {
-      const res = await fetch(API, {
+      const res = await fetch(getApiUrl(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, url }),
+        body: JSON.stringify({ name: name.trim(), url: url.trim() }),
       });
-      if (res.ok) {
-        setName("");
-        setUrl("");
-        await loadMonitors();
+      if (!res.ok) {
+        const detail = await res.text();
+        throw new Error(detail || `HTTP ${res.status}`);
       }
+      setName("");
+      setUrl("");
+      await loadMonitors();
     } catch (err) {
-      console.error("Failed to add monitor:", err);
+      setErrorMsg(`Failed to add monitor: ${err.message}`);
     } finally {
       setLoading(false);
     }
   };
 
   const handleRecheck = async (id) => {
-    const res = await fetch(`${API}/${id}/check`, { method: "POST" });
-    if (res.ok) {
-      const updatedSite = await res.json();
-      setMonitors((prev) =>
-        prev.map((item) => (item.id === updatedSite.id ? updatedSite : item))
-      );
+    try {
+      const res = await fetch(`${getApiUrl()}/${id}/check`, { method: "POST" });
+      if (res.ok) {
+        const updatedSite = await res.json();
+        setMonitors((prev) =>
+          prev.map((item) => (item.id === updatedSite.id ? updatedSite : item))
+        );
+      }
+    } catch {
+      setErrorMsg("Manual pulse check failed.");
     }
   };
 
   const handleDelete = async (id) => {
-    await fetch(`${API}/${id}`, { method: "DELETE" });
-    setMonitors((prev) => prev.filter((item) => item.id !== id));
+    try {
+      await fetch(`${getApiUrl()}/${id}`, { method: "DELETE" });
+      setMonitors((prev) => prev.filter((item) => item.id !== id));
+    } catch {
+      setErrorMsg("Failed to remove monitor.");
+    }
   };
 
   return (
@@ -330,6 +336,13 @@ export default function LinkPulse() {
           </button>
         </header>
 
+        {errorMsg && (
+          <div className="flex items-center gap-2 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-4 py-3 rounded-xl">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         <form onSubmit={handleAdd} className="flex flex-col sm:flex-row gap-3 bg-slate-900 p-4 rounded-xl border border-slate-800">
           <input
             type="text"
@@ -348,12 +361,18 @@ export default function LinkPulse() {
           <button
             type="submit"
             disabled={loading}
-            className="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold px-4 py-2 rounded-lg text-sm flex items-center justify-center gap-1"
+            className="bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 font-semibold px-4 py-2 rounded-lg text-sm flex items-center justify-center gap-1"
           >
             <Plus className="w-4 h-4" />
             {loading ? "Connecting..." : "Monitor"}
           </button>
         </form>
+
+        {monitors.length === 0 && !errorMsg && (
+          <div className="text-center text-slate-500 text-sm py-12 border border-dashed border-slate-800 rounded-xl">
+            No endpoints monitored yet. Add a URL above to start streaming live latency pulses.
+          </div>
+        )}
 
         <div className="space-y-4">
           {monitors.map((site) => (
