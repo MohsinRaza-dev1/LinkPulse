@@ -220,7 +220,7 @@ export default function LinkPulse() {
   const [loading, setLoading] = useState(false);
   const [liveMode, setLiveMode] = useState(true);
 
-  const API = "http://localhost:8000/api/monitors";
+  const API = `${process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"}/api/monitors`;
 
   const loadMonitors = async () => {
     try {
