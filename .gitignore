@@ -1,0 +1,19 @@
+# Python / Backend
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.sqlite3
+
+# Next.js / Frontend
+node_modules/
+.next/
+out/
+build/
+
+# Environment & OS files
+.env
+.env.local
+.DS_Store
+Thumbs.db
