@@ -2,7 +2,6 @@ import os
 import time
 import datetime
 import asyncio
-from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -11,9 +10,15 @@ from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
 from sqlalchemy.pool import NullPool
 import httpx
 
-DB_URL = os.environ.get("DATABASE_URL", "sqlite:///./linkpulse.db")
-if DB_URL.startswith("postgres://"):
-    DB_URL = DB_URL.replace("postgres://", "postgresql://", 1)
+RAW_DB_URL = os.environ.get("DATABASE_URL", "").strip()
+
+if not RAW_DB_URL:
+    DB_URL = "sqlite:////tmp/linkpulse.db" if os.environ.get("VERCEL") else "sqlite:///./linkpulse.db"
+else:
+    DB_URL = RAW_DB_URL.replace("postgres://", "postgresql://", 1)
+    if "supabase.com" in DB_URL and "sslmode=" not in DB_URL:
+        sep = "&" if "?" in DB_URL else "?"
+        DB_URL = f"{DB_URL}{sep}sslmode=require"
 
 if DB_URL.startswith("sqlite"):
     engine = create_engine(DB_URL, connect_args={"check_same_thread": False})
@@ -22,7 +27,6 @@ else:
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
-
 
 class Monitor(Base):
     __tablename__ = "monitors"
@@ -34,7 +38,6 @@ class Monitor(Base):
     response_time_ms = Column(Float, default=0.0)
     logs = relationship("PingLog", back_populates="monitor", cascade="all, delete-orphan")
 
-
 class PingLog(Base):
     __tablename__ = "ping_logs"
     id = Column(Integer, primary_key=True, index=True)
@@ -44,14 +47,7 @@ class PingLog(Base):
     timestamp = Column(String)
     monitor = relationship("Monitor", back_populates="logs")
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    yield
-
-
-app = FastAPI(title="LinkPulse API", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan)
+app = FastAPI(title="LinkPulse API", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 app.add_middleware(
     CORSMiddleware,
@@ -61,19 +57,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_tables_ready = False
+
+def ensure_tables():
+    global _tables_ready
+    if not _tables_ready:
+        Base.metadata.create_all(bind=engine)
+        _tables_ready = True
 
 def get_db():
+    ensure_tables()
     db = SessionLocal()
     try:
         yield db
     finally:
         db.close()
 
-
 class SiteCreate(BaseModel):
     name: str
     url: str
-
 
 async def ping_url(url: str):
     clean = url.strip()
@@ -96,7 +98,6 @@ async def ping_url(url: str):
         ms = round((time.perf_counter() - start) * 1000, 1)
         return clean, False, 0, ms
 
-
 def serialize_monitor(m: Monitor):
     recent_logs = sorted(m.logs, key=lambda x: x.id)[-15:]
     return {
@@ -109,7 +110,6 @@ def serialize_monitor(m: Monitor):
         "history": [{"time": l.timestamp, "ms": l.ms, "is_up": l.is_up} for l in recent_logs],
     }
 
-
 def prune_old_logs(db: Session, monitor_id: int, keep: int = 20):
     old_ids = (
         db.query(PingLog.id)
@@ -121,11 +121,21 @@ def prune_old_logs(db: Session, monitor_id: int, keep: int = 20):
     if old_ids:
         db.query(PingLog).filter(PingLog.id.in_([row[0] for row in old_ids])).delete(synchronize_session=False)
 
-
+@app.get("/")
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "database": "postgres" if not DB_URL.startswith("sqlite") else "sqlite"}
-
+    try:
+        ensure_tables()
+        return {
+            "status": "ok",
+            "database": "postgres" if not DB_URL.startswith("sqlite") else "sqlite",
+        }
+    except Exception as e:
+        return {
+            "status": "db_error",
+            "database": "postgres" if not DB_URL.startswith("sqlite") else "sqlite",
+            "error": str(e),
+        }
 
 @app.post("/api/monitors")
 async def add_monitor(site: SiteCreate, db: Session = Depends(get_db)):
@@ -158,12 +168,10 @@ async def add_monitor(site: SiteCreate, db: Session = Depends(get_db)):
     db.refresh(item)
     return serialize_monitor(item)
 
-
 @app.get("/api/monitors")
 def get_monitors(db: Session = Depends(get_db)):
     items = db.query(Monitor).order_by(Monitor.id.desc()).all()
     return [serialize_monitor(m) for m in items]
-
 
 @app.post("/api/monitors/{monitor_id}/check")
 async def recheck_monitor(monitor_id: int, db: Session = Depends(get_db)):
@@ -181,7 +189,6 @@ async def recheck_monitor(monitor_id: int, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(item)
     return serialize_monitor(item)
-
 
 @app.delete("/api/monitors/{monitor_id}")
 def delete_monitor(monitor_id: int, db: Session = Depends(get_db)):
