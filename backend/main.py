@@ -7,8 +7,10 @@ import httpx
 import time
 import datetime
 import asyncio
+import os
 
-engine = create_engine("sqlite:///./linkpulse.db", connect_args={"check_same_thread": False})
+DB_URL = "sqlite:////tmp/linkpulse.db" if os.environ.get("VERCEL") else "sqlite:///./linkpulse.db"
+engine = create_engine(DB_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
 
