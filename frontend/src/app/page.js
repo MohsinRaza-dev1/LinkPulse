@@ -206,13 +206,8 @@ export default function LinkPulse() {
   const [errorMsg, setErrorMsg] = useState("");
 
   const getApiUrl = () => {
-    if (typeof window !== "undefined") {
-      const host = window.location.hostname;
-      if (host === "localhost" || host === "127.0.0.1") {
-        return "http://127.0.0";
-      }
-    }
-    return "/api/monitors";
+    const base = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+    return `${base.replace(/\/$/, "")}/api/monitors`;
   };
 
   const loadMonitors = async () => {
@@ -222,7 +217,7 @@ export default function LinkPulse() {
       setMonitors(await res.json());
       setErrorMsg("");
     } catch {
-      setErrorMsg("Unable to connect to monitoring API. Check DATABASE_URL in Vercel settings.");
+      setErrorMsg("Unable to connect to backend API. Check NEXT_PUBLIC_API_URL and backend health.");
     }
   };
 
