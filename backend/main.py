@@ -117,11 +117,13 @@ def prune_old_logs(db: Session, monitor_id: int, keep: int = 20):
         db.query(PingLog).filter(PingLog.id.in_([row[0] for row in old_ids])).delete(synchronize_session=False)
 
 @app.get("/")
+@app.get("/health")
 @app.get("/api/health")
 def health_check():
     ensure_tables()
     return {"status": "ok", "database": "postgres"}
 
+@app.post("/monitors")
 @app.post("/api/monitors")
 async def add_monitor(site: SiteCreate, db: Session = Depends(get_db)):
     if not site.name.strip() or not site.url.strip():
@@ -153,11 +155,13 @@ async def add_monitor(site: SiteCreate, db: Session = Depends(get_db)):
     db.refresh(item)
     return serialize_monitor(item)
 
+@app.get("/monitors")
 @app.get("/api/monitors")
 def get_monitors(db: Session = Depends(get_db)):
     items = db.query(Monitor).order_by(Monitor.id.desc()).all()
     return [serialize_monitor(m) for m in items]
 
+@app.post("/monitors/{monitor_id}/check")
 @app.post("/api/monitors/{monitor_id}/check")
 async def recheck_monitor(monitor_id: int, db: Session = Depends(get_db)):
     item = db.query(Monitor).filter(Monitor.id == monitor_id).first()
@@ -175,6 +179,7 @@ async def recheck_monitor(monitor_id: int, db: Session = Depends(get_db)):
     db.refresh(item)
     return serialize_monitor(item)
 
+@app.delete("/monitors/{monitor_id}")
 @app.delete("/api/monitors/{monitor_id}")
 def delete_monitor(monitor_id: int, db: Session = Depends(get_db)):
     item = db.query(Monitor).filter(Monitor.id == monitor_id).first()
