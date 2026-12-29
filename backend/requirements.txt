@@ -1,7 +1,5 @@
-cat << 'EOF' > backend/requirements.txt
 fastapi
 uvicorn
 httpx
 sqlalchemy
 pydantic
-EOF
