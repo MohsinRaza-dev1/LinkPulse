@@ -31,6 +31,7 @@ class Monitor(Base):
     is_up = Column(Boolean, default=True)
     status_code = Column(Integer, default=200)
     response_time_ms = Column(Float, default=0.0)
+    speed_bps = Column(Float, default=0.0)
     logs = relationship("PingLog", back_populates="monitor", cascade="all, delete-orphan")
 
 class PingLog(Base):
@@ -38,6 +39,7 @@ class PingLog(Base):
     id = Column(Integer, primary_key=True, index=True)
     monitor_id = Column(Integer, ForeignKey("monitors.id", ondelete="CASCADE"))
     ms = Column(Float)
+    bps = Column(Float, default=0.0)
     is_up = Column(Boolean)
     timestamp = Column(String)
     monitor = relationship("Monitor", back_populates="logs")
@@ -85,13 +87,16 @@ async def ping_url(url: str):
     }
     start = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=3.5, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=True, headers=headers) as client:
             res = await client.get(clean)
-            ms = round((time.perf_counter() - start) * 1000, 1)
-            return clean, res.status_code < 400, res.status_code, ms
+            elapsed = max(time.perf_counter() - start, 0.001)
+            ms = round(elapsed * 1000, 1)
+            bits = max(len(res.content), 256) * 8
+            bps = round(bits / elapsed, 1)
+            return clean, res.status_code < 400, res.status_code, ms, bps
     except Exception:
         ms = round((time.perf_counter() - start) * 1000, 1)
-        return clean, False, 0, ms
+        return clean, False, 0, ms, 0.0
 
 def serialize_monitor(m: Monitor):
     recent_logs = sorted(m.logs, key=lambda x: x.id)[-15:]
@@ -102,7 +107,11 @@ def serialize_monitor(m: Monitor):
         "is_up": m.is_up,
         "status_code": m.status_code,
         "response_time_ms": m.response_time_ms,
-        "history": [{"time": l.timestamp, "ms": l.ms, "is_up": l.is_up} for l in recent_logs],
+        "speed_bps": m.speed_bps or 0.0,
+        "history": [
+            {"time": l.timestamp, "ms": l.ms, "bps": l.bps or 0.0, "is_up": l.is_up}
+            for l in recent_logs
+        ],
     }
 
 def prune_old_logs(db: Session, monitor_id: int, keep: int = 20):
@@ -134,7 +143,7 @@ async def add_monitor(site: SiteCreate, db: Session = Depends(get_db)):
         ping_url(site.url),
         ping_url(site.url),
     )
-    clean_url, is_up, code, ms = results[-1]
+    clean_url, is_up, code, ms, bps = results[-1]
 
     item = Monitor(
         name=site.name.strip(),
@@ -142,14 +151,15 @@ async def add_monitor(site: SiteCreate, db: Session = Depends(get_db)):
         is_up=is_up,
         status_code=code,
         response_time_ms=ms,
+        speed_bps=bps,
     )
     db.add(item)
     db.commit()
     db.refresh(item)
 
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M:%S")
-    for _, r_up, _, r_ms in results:
-        db.add(PingLog(monitor_id=item.id, ms=r_ms, is_up=r_up, timestamp=now))
+    for _, r_up, _, r_ms, r_bps in results:
+        db.add(PingLog(monitor_id=item.id, ms=r_ms, bps=r_bps, is_up=r_up, timestamp=now))
 
     db.commit()
     db.refresh(item)
@@ -168,12 +178,13 @@ async def recheck_monitor(monitor_id: int, db: Session = Depends(get_db)):
     if not item:
         raise HTTPException(status_code=404, detail="Monitor not found")
 
-    _, is_up, code, ms = await ping_url(item.url)
+    _, is_up, code, ms, bps = await ping_url(item.url)
     item.is_up = is_up
     item.status_code = code
     item.response_time_ms = ms
+    item.speed_bps = bps
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M:%S")
-    db.add(PingLog(monitor_id=item.id, ms=ms, is_up=is_up, timestamp=now))
+    db.add(PingLog(monitor_id=item.id, ms=ms, bps=bps, is_up=is_up, timestamp=now))
     prune_old_logs(db, item.id, keep=20)
     db.commit()
     db.refresh(item)

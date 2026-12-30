@@ -31,6 +31,13 @@ function getSpeedMeta(ms, isUp) {
   };
 }
 
+function formatBps(bps, isUp) {
+  if (!isUp || !bps || bps <= 0) return "0 bps";
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(2)} Mbps`;
+  if (bps >= 1_000) return `${(bps / 1_000).toFixed(1)} Kbps`;
+  return `${Math.round(bps)} bps`;
+}
+
 function LiveEcgCanvas({ site }) {
   const canvasRef = useRef(null);
   const pulseQueueRef = useRef([]);
@@ -182,6 +189,9 @@ function LiveEcgCanvas({ site }) {
         </span>
 
         <div className="flex items-center gap-3">
+          <span className="text-slate-400">
+            SPEED: <strong className="text-sky-400">{formatBps(site.speed_bps, site.is_up)}</strong>
+          </span>
           <span className="text-slate-400">
             AVG: <strong className="text-slate-200">{avgMs} ms</strong>
           </span>
